@@ -119,18 +119,24 @@ public abstract class SuspendLambdaShimRewriteTask : DefaultTask() {
       }
 
       var rewrittenCount = 0
+      var templateCount = 0
       val roots = sourceRoots()
       sourceClassDirs.asFileTree.files.forEach { f ->
         if (!f.isFile || !f.name.endsWith(".class")) return@forEach
         val originalBytes = f.readBytes()
         if (!ClassFileAsmUtils.isCoroutineImplSubclass(originalBytes)) return@forEach
         if (isCompiledFallback(originalBytes)) return@forEach
+        if (isInlineTemplate(originalBytes)) {
+          templateCount += 1
+          return@forEach
+        }
         if (emitClass(originalBytes, originalsDir, rewrittenDir, roots)) rewrittenCount += 1
       }
       // No `project.*` access here: it breaks the configuration cache at execution time.
       logger.lifecycle(
         "[HotSwan v2] rewrote $rewrittenCount coroutine-impl subclass(es) " +
-          "(invokeSuspend + create/invoke) → $rewrittenDir; originals → $originalsDir.",
+          "(invokeSuspend + create/invoke) → $rewrittenDir; originals → $originalsDir; " +
+          "left $templateCount inline-function template(s) native.",
       )
       return
     }
@@ -154,6 +160,7 @@ public abstract class SuspendLambdaShimRewriteTask : DefaultTask() {
       val originalBytes = f.readBytes()
       if (!ClassFileAsmUtils.isCoroutineImplSubclass(originalBytes)) return@forEach
       if (isCompiledFallback(originalBytes)) return@forEach
+      if (isInlineTemplate(originalBytes)) return@forEach
       if (emitClass(originalBytes, originalsDir, rewrittenDir, roots)) rewrittenCount += 1
     }
     logger.lifecycle(
@@ -170,6 +177,16 @@ public abstract class SuspendLambdaShimRewriteTask : DefaultTask() {
    */
   private fun isCompiledFallback(bytes: ByteArray): Boolean =
     ClassFileAsmUtils.isCompiledFallbackClass(ClassReader(bytes).className)
+
+  /**
+   * A coroutine inside a non-private inline function's body: the template kotlinc copies into every caller, where
+   * the copy is rewritten under the caller's own name. Rewriting the template itself leaks into callers compiled
+   * against this module's classes (#46), so it gets neither a shim nor a shipped original. Test-only A/B
+   * for an in-process task run: `-Dhotswan.test.rewriteInlineTemplates=true` rewrites it again (it is not a task
+   * input, so a real build keeps its cached output).
+   */
+  private fun isInlineTemplate(bytes: ByteArray): Boolean =
+    System.getProperty("hotswan.test.rewriteInlineTemplates") != "true" && ClassFileAsmUtils.isInlineTemplate(bytes)
 
   /**
    * Emits one coroutine-impl subclass's outputs; shared by the full and incremental paths. Ships the original

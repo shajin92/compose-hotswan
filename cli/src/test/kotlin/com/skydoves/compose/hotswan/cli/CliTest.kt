@@ -53,6 +53,22 @@ class CliTest {
   }
 
   @Test
+  fun aRedirectedStdoutIsNoTerminal() {
+    // `System.console()` is null for a pipe or a file up to JDK 21; the human-readable stream is then UTF-8.
+    assertTrue(!isTerminal(null))
+  }
+
+  @Test
+  fun jsonIsUtf8WhateverTheConsoleEncodingIs() {
+    // Windows hands a piped `System.out` the native code page (cp1252 here); `ß` would arrive as the byte 0xDF.
+    val out = ByteArrayOutputStream()
+    Cli(PrintStream(out, true, "windows-1252"), PrintStream(ByteArrayOutputStream(), true), tmp.root).run(listOf("Straße", "--json"))
+    val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+    assertTrue(text, text.contains("Straße"))
+    Json.parseToJsonElement(text)
+  }
+
+  @Test
   fun jsonFailuresAreOneObjectOnStdoutWithTheExitCode() {
     val r = cli(tmp.root, "reload", "--json")
     assertEquals(ExitCode.NOT_READY, r.code)

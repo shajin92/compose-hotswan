@@ -118,11 +118,7 @@ internal object ConsumerKotlinFloor {
   internal fun warnIfNewerThanVerified(project: Project, kotlinVersion: String?): Boolean {
     val version = kotlinVersion ?: return false
     if (isNewerThanVerified(version) != true) return false
-    val store = project.gradle.extensions.extraProperties
-    synchronized(store) {
-      if (store.has(NEWER_WARNED_KEY)) return false
-      store.set(NEWER_WARNED_KEY, true)
-    }
+    if (!BuildScope.claimOnce(project, NEWER_WARNED_KEY)) return false
     project.logger.warn(newerThanVerifiedMessage(version))
     return true
   }
@@ -189,18 +185,13 @@ internal object ConsumerKotlinFloor {
    * A `null` [kotlinVersion] (the Kotlin plugin is not applied, or asking threw) is treated like an unparseable one:
    * silent. Never throws.
    *
-   * De-duplicated through the build's `Gradle` `extraProperties`, a String-keyed, classloader-neutral store that is
-   * not another project's model (isolated projects forbids that): a multi-module consumer applies this plugin to
-   * every module, and repeated copies of a long message get scrolled past.
+   * De-duplicated per build through [BuildScope.claimOnce]: a multi-module consumer applies this plugin to every
+   * module, and repeated copies of a long message get scrolled past.
    */
   internal fun warnIfBelowFloor(project: Project, kotlinVersion: String?): Boolean {
     val version = kotlinVersion ?: return false
     if (isBelowFloor(version) != true) return false
-    val store = project.gradle.extensions.extraProperties
-    synchronized(store) {
-      if (store.has(WARNED_KEY)) return false
-      store.set(WARNED_KEY, true)
-    }
+    if (!BuildScope.claimOnce(project, WARNED_KEY)) return false
     project.logger.warn(belowFloorMessage(version))
     return true
   }

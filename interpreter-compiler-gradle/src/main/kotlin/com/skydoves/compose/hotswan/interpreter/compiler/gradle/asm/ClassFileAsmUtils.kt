@@ -15,7 +15,9 @@
  */
 package com.skydoves.compose.hotswan.interpreter.compiler.gradle.asm
 
+import org.objectweb.asm.AnnotationVisitor
 import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
@@ -986,6 +988,35 @@ internal object ClassFileAsmUtils {
     val sup = readSuperName(bytes) ?: return false
     return sup in COROUTINE_IMPL_PARENTS_INTERNAL
   }
+
+  /**
+   * `true` if [bytes] is a class inside a non-private inline function: kotlinc sets `METADATA_PUBLIC_ABI_FLAG`
+   * (`1 shl 7`) in `@kotlin.Metadata(xi)` for it, and the inliner copies its methods into each call site's own class
+   * and clears the flag there. Rewriting such a template leaks the rewrite into every caller compiled against it,
+   * where it dispatches to the template's name with the caller's object (#46).
+   */
+  fun isInlineTemplate(bytes: ByteArray): Boolean {
+    var extraInt = 0
+    ClassReader(bytes).accept(
+      object : ClassVisitor(Opcodes.ASM9) {
+        override fun visitAnnotation(descriptor: String, visible: Boolean): AnnotationVisitor? =
+          if (descriptor != KOTLIN_METADATA_DESCRIPTOR) {
+            null
+          } else {
+            object : AnnotationVisitor(Opcodes.ASM9) {
+              override fun visit(name: String?, value: Any?) {
+                if (name == "xi" && value is Int) extraInt = value
+              }
+            }
+          }
+      },
+      ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES,
+    )
+    return extraInt and METADATA_PUBLIC_ABI_FLAG != 0
+  }
+
+  private const val KOTLIN_METADATA_DESCRIPTOR: String = "Lkotlin/Metadata;"
+  private const val METADATA_PUBLIC_ABI_FLAG: Int = 1 shl 7
 
   /**
    * @return `true` if [internalName] is a Compose hoisted-lambda holder class

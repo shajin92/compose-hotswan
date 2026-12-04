@@ -57,6 +57,21 @@ class SaveWatchdogTest {
     assertEquals(0, w.pendingCount())
   }
 
+  @Test fun `a save seen with forward slashes and admitted with backslashes is one save`() {
+    // Windows: the VFS reports `C:/p/A.kt`, while the admitted paths went through `java.io.File` (#43).
+    val w = watchdog()
+    w.seen(mapOf("C:/p/A.kt" to 0L), 0)
+    val r = w.admitted(listOf("C:\\p\\A.kt"), 10, 5_000)
+    w.outcome(r)
+    assertEquals(emptyList<SaveAlert>(), w.reloadEnded(r, 400))
+    assertEquals(emptyList<SaveAlert>(), w.sweep(10_000_000))
+    assertEquals(0, w.pendingCount())
+  }
+
+  @Test fun `the ledger keys a Windows path with forward slashes`() {
+    assertEquals(listOf("C:/p/app/A.kt"), saveLedgerPaths(listOf("C:\\p\\app\\A.kt"), null))
+  }
+
   @Test fun `a save never admitted is named once, after its bound and not before`() {
     val w = watchdog()
     w.seen(listOf(a), 0)

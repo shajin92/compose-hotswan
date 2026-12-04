@@ -39,6 +39,34 @@
   constructor helpers, so the class that creates it stays a regular compiled class: it runs as usual,
   and edits to it need a rebuild. Declaring the object as a named nested class keeps the class
   hot-reloadable. The IDE names such a class when you edit it.
+- **Gradle isolated projects work on Gradle 9.7 and newer.** From Gradle 9.7 every module failed to
+  configure with "Project ':app' cannot access Gradle.extensions", the settings plugin applied or not.
+  HotSwan now takes what the settings plugin knows from each module's own properties and keeps
+  build-wide state in a build service. Update the settings plugin and the Gradle plugin together.
+- **An inline function with a `crossinline suspend` block no longer breaks the modules that call it.**
+  `inline fun LifecycleOwner.watch(crossinline block: suspend CoroutineScope.() -> Unit)` declared in
+  one module and called from another failed at launch, before any edit: `IllegalArgumentException:
+  Expected receiver of type ...watch$1` or a `NullPointerException` on the block. HotSwan rewrote the
+  coroutine inside the inline function, and the Kotlin compiler copied that rewrite into every caller
+  in another module. Coroutines inside non-private inline functions now stay as compiled; each
+  caller's own copy still hot reloads. An edit to the coroutine in the inline function itself needs a
+  rebuild, as an edit to an inline function's body already did for its callers.
+- **`hotswan reload --json` and `hotswan mcp` write UTF-8 on Windows.** Screen text with a character
+  outside ASCII (`Straße`) arrived in the Windows code page, which JSON readers and MCP clients
+  reject.
+- **`hotswan reload` names Compose Multiplatform resource edits instead of reporting no change.** An
+  edit under `composeResources/` (strings, drawables, fonts) now answers that it needs `hotswan run`
+  or `hotswan reload --restart`, which rebuilds and reinstalls; a file you name that HotSwan does not
+  reload is named too. A project checked out under a directory called `res` no longer treats every
+  XML file as a resource.
+- **The IDE's save watchdog no longer warns after a successful reload on Windows.** Every save
+  ended in "save watchdog (never-admitted)" about 15 seconds after it reloaded, because the same file
+  was recorded with `/` and admitted with `\`.
+- **The IDE finds the application ID when the build computes it.** `applicationId = appId.get()`
+  from a Gradle property, or any value that is not a quoted literal, left it empty, so
+  `hotswan_build_and_install` did not launch the app and `hotswan_run_preview` failed. The ID now
+  comes from the built APK's `output-metadata.json` (with the variant's suffix), and the tools that
+  still cannot find it say how to set it.
 
 ## 2.4.0
 

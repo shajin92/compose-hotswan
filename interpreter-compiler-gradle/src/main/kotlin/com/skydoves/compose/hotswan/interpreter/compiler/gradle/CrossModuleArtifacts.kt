@@ -433,8 +433,7 @@ internal object CrossModuleArtifacts {
    */
   fun discoveredProjectPaths(project: Project): List<String>? =
     if (IsolatedProjects.active(project)) {
-      (project.gradle.extensions.extraProperties.properties[SETTINGS_PROJECT_PATHS_KEY] as? String)
-        ?.lines()?.filter { it.isNotEmpty() }
+      BuildScope.settingsProjectPaths(project)?.lines()?.filter { it.isNotEmpty() }
     } else {
       project.rootProject.allprojects.map { it.path }
     }

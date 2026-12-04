@@ -81,7 +81,8 @@ internal class SaveWatchdog(
       // still waiting on it waits again. A dropped save never reached the timer.
       for (save in saves) if (save.phase == Phase.SEEN && !save.dropped) save.sinceMs = nowMs
     }
-    for ((path, writtenAtWallMs) in writes) {
+    for ((rawPath, writtenAtWallMs) in writes) {
+      val path = ledgerKey(rawPath)
       // A write a reload had already been admitted for when it was made, reported late: the VFS refresh runs up
       // to 5 s behind the disk, and an agent's reload suppresses the watcher meanwhile. The reload reads the file
       // after its admission, so its outcome is this write's outcome, and nothing is left to follow once it has one.
@@ -111,7 +112,7 @@ internal class SaveWatchdog(
   /** [paths] were queued behind the reload in flight (the service's deferral). */
   @Synchronized
   fun queued(paths: Collection<String>, nowMs: Long) {
-    val wanted = paths.toHashSet()
+    val wanted = paths.mapTo(HashSet(), ::ledgerKey)
     for (save in saves) {
       if (save.phase == Phase.SEEN && save.path in wanted) {
         save.phase = Phase.QUEUED
@@ -128,7 +129,7 @@ internal class SaveWatchdog(
   fun admitted(paths: Collection<String>, nowMs: Long, wallMs: Long = 0L): Long {
     val id = nextReloadId++
     activeReloads += id
-    val wanted = paths.toHashSet()
+    val wanted = paths.mapTo(HashSet(), ::ledgerKey)
     if (wallMs > 0L) for (path in wanted) lastAdmission[path] = Admission(id, wallMs)
     for (save in saves) {
       if (save.phase != Phase.IN_RELOAD && save.path in wanted) {
@@ -282,11 +283,17 @@ internal fun unreloadedAtStopNotice(paths: List<String>): String? =
 internal fun saveLedgerPaths(files: Collection<String>, basePath: String?): List<String> = files.map { path ->
   val file = java.io.File(path)
   when {
-    file.isAbsolute -> file.normalize().path
-    basePath != null -> java.io.File(basePath, path).normalize().path
-    else -> path
+    file.isAbsolute -> ledgerKey(file.normalize().path)
+    basePath != null -> ledgerKey(java.io.File(basePath, path).normalize().path)
+    else -> ledgerKey(path)
   }
 }
+
+/**
+ * One spelling per file for every ledger key: the VFS reports `C:/p/A.kt` on Windows while `java.io.File` yields
+ * `C:\p\A.kt`, and a save keyed one way and admitted the other was named as never admitted (#43).
+ */
+internal fun ledgerKey(path: String): String = path.replace('\\', '/')
 
 /** Every [saveAlertLine] starts with this. */
 internal const val SAVE_ALERT_HEAD: String = "save watchdog "

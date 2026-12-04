@@ -1701,7 +1701,8 @@ internal object LateModulesNote {
   fun isolatedProjectsRemedy(version: String): String =
     "every module that does not apply HotSwan itself: this build uses Gradle isolated projects without the HotSwan " +
       "settings plugin, so an edit in such a module compiles but never reaches the app. Add " +
-      "`plugins { id(\"com.github.skydoves.compose.hotswan.settings\") version \"$version\" }` to settings.gradle.kts"
+      "`plugins { id(\"com.github.skydoves.compose.hotswan.settings\") version \"$version\" }` to settings.gradle.kts, " +
+      "or update it to that version if it is there"
 
   /** The note for [lateModules], or `""` when the build skipped none. */
   fun of(lateModules: List<String>): String =

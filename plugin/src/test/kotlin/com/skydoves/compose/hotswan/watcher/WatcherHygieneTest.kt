@@ -54,6 +54,8 @@ class WatcherHygieneTest {
   @Test fun `an agent's files are matched as the watcher sees them`() {
     assertEquals("/p/app/src/main/kotlin/A.kt", bridgeFileAbsolutePath("app/src/main/kotlin/A.kt", "/p"))
     assertEquals("/p/app/src/main/kotlin/A.kt", bridgeFileAbsolutePath("/p/app/./src/main/kotlin/A.kt", "/p"))
+    // The VFS paths it is compared with use forward slashes on Windows too (#43).
+    assertEquals("C:/p/app/A.kt", bridgeFileAbsolutePath("C:\\p\\app\\A.kt", null))
     assertEquals("/q/B.kt", bridgeFileAbsolutePath("/q/B.kt", "/p"))
   }
 

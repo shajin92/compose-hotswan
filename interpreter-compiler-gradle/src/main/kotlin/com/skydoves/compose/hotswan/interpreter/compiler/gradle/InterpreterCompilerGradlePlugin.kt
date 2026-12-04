@@ -2039,13 +2039,13 @@ internal class InterpreterCompilerGradlePlugin : KotlinCompilerPluginSupportPlug
   }
 
   /** Whether the settings plugin is applied to this build; it records itself under its own id. */
-  private fun settingsPluginApplied(project: Project): Boolean =
-    project.gradle.extensions.extraProperties.has(SETTINGS_PLUGIN_ID)
+  private fun settingsPluginApplied(project: Project): Boolean = BuildScope.settingsPluginVersion(project) != null
 
   /**
    * `true` for the first caller of [propagateToSubprojects] in this build, `false` for every later one. Keyed on
    * the build's `Gradle` extra properties: classloader-neutral, so it holds even when two modules loaded this plugin
-   * under different classloaders, and not another project's model, which isolated projects forbids.
+   * under different classloaders. Only reached without isolated projects, where a project may read them (from
+   * Gradle 9.7 isolated projects rejects it; see [BuildScope]).
    */
   private fun claimPropagationOnce(appProject: Project): Boolean {
     val store = appProject.gradle.extensions.extraProperties
@@ -3047,32 +3047,20 @@ internal class InterpreterCompilerGradlePlugin : KotlinCompilerPluginSupportPlug
     )
 
     /**
-     * `extraProperties` keys on the root `Gradle` of the invocation (shared by an included build, and a
-     * String-keyed store every classloader copy of this plugin sees) holding the AGP-KMP library paths this
-     * invocation instrumented / compiled plain, as `java.util.Set<String>`.
+     * [BuildScope.sharedSet] keys holding the AGP-KMP library paths this invocation instrumented / compiled plain,
+     * shared with included builds and with every classloader copy of this plugin.
      */
     internal const val KMP_LIBRARIES_INSTRUMENTED_KEY: String = "com.skydoves.compose.hotswan.kmpLibrariesInstrumented"
     internal const val KMP_LIBRARIES_PLAIN_KEY: String = "com.skydoves.compose.hotswan.kmpLibrariesPlain"
 
-    /** Records [modulePath] under [key] on the invocation's root `Gradle`, for the application module's task-graph checks. */
+    /** Records [modulePath] under [key] for the application module's task-graph checks. */
     internal fun recordKmpLibrary(project: Project, key: String, modulePath: String) {
-      val extra = generateSequence(project.gradle) { it.parent }.last().extensions.extraProperties
-      synchronized(extra) {
-        @Suppress("UNCHECKED_CAST")
-        val set = (if (extra.has(key)) extra.get(key) else null) as? MutableSet<String>
-          ?: java.util.Collections.synchronizedSet(LinkedHashSet<String>()).also { extra.set(key, it) }
-        set += modulePath
-      }
+      BuildScope.sharedSet(project, key) += modulePath
     }
 
-    /** The AGP-KMP library paths recorded under [key] on the invocation's root `Gradle`, sorted. */
-    internal fun recordedKmpLibraries(project: Project, key: String): List<String> {
-      val extra = generateSequence(project.gradle) { it.parent }.last().extensions.extraProperties
-
-      @Suppress("UNCHECKED_CAST")
-      val set = (if (extra.has(key)) extra.get(key) else null) as? Set<String> ?: return emptyList()
-      return synchronized(set) { set.sorted() }
-    }
+    /** The AGP-KMP library paths recorded under [key] in this invocation, sorted. */
+    internal fun recordedKmpLibraries(project: Project, key: String): List<String> =
+      BuildScope.sharedSet(project, key).sorted()
 
     /** What the task graph check concludes for one application variant ([kmpTaskGraphVerdict]). */
     internal sealed class KmpGraphVerdict {
@@ -4637,8 +4625,10 @@ internal class InterpreterCompilerGradlePlugin : KotlinCompilerPluginSupportPlug
      */
     internal fun isolatedProjectsWithoutSettingsPluginWarning(applierPath: String, version: String): String =
       "hotswan: this build uses Gradle isolated projects, which forbids $applierPath from applying HotSwan to " +
-        "your other modules. Only modules that apply HotSwan themselves are instrumented, so a reload misses " +
-        "edits everywhere else. Add the HotSwan settings plugin to settings.gradle.kts: " +
+        "your other modules, and this plugin sees no HotSwan settings plugin. Without one, only modules that apply " +
+        "HotSwan themselves are instrumented, so a reload misses edits everywhere else. Add the HotSwan settings " +
+        "plugin to settings.gradle.kts, or update it to this version if it is there (from Gradle 9.7 an older one " +
+        "is hidden from this plugin): " +
         "`plugins { id(\"$SETTINGS_PLUGIN_ID\") version \"$version\" }`."
 
     /** Root-project extra-property key holding the path of the module that propagated this build. */

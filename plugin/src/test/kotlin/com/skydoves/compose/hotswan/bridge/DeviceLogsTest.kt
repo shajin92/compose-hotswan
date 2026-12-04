@@ -844,7 +844,7 @@ class DeviceLogsTest {
     val body = handlerCode("private fun androidDeviceLogLeg(")
     assertTrue(body.contains("pickAdbSerialOrNull("))
     assertTrue(body.contains("resolveAdbPath()"))
-    assertTrue(body.contains("settings.appPackageName"))
+    assertTrue(body.contains("appPackageNameOrDetect()"))
     assertTrue(body.contains("findRunningPackage("))
   }
 

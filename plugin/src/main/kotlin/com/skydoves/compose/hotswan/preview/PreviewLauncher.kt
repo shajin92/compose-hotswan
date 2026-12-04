@@ -51,12 +51,12 @@ object PreviewLauncher {
     val bridge = service.deviceBridge
       ?: com.skydoves.compose.hotswan.device.DeviceBridge(project) {}
 
-    val basePackageName = settings.appPackageName
+    val basePackageName = service.appPackageNameOrDetect()
     if (basePackageName.isEmpty()) {
       NotificationGroupManager.getInstance()
         .getNotificationGroup("Compose HotSwan")
         .createNotification(
-          "Application ID not configured. Set it in Settings → Tools → Compose HotSwan → Application ID.",
+          com.skydoves.compose.hotswan.AppIdDetection.UNKNOWN_REMEDY,
           NotificationType.WARNING,
         )
         .notify(project)

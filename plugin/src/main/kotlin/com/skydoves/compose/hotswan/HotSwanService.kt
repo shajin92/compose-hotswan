@@ -1877,11 +1877,40 @@ class HotSwanService(private val project: Project) : Disposable {
   }
 
   /**
+   * The application ID, detected again when the setting is still empty: a tool can run after the APK was built, when
+   * [AppIdDetection] can read it. Quiet, unlike the start-up path: it uses the module path as configured (or as start
+   * resolved it), so a project without an Android app module (iOS or desktop only) just answers empty, on every status
+   * call. Empty when the ID is still unknown.
+   */
+  internal fun appPackageNameOrDetect(): String {
+    val settings = HotSwanSettings.getInstance(project)
+    if (settings.appPackageName.isEmpty()) {
+      runCatching { detectAppPackage(settings.appModulePath) }
+        .onFailure { HotSwanPluginLog.warn("Application ID detection failed", it) }
+        .getOrNull()
+        ?.let { (pkg, activity) ->
+          settings.appPackageName = pkg
+          if (settings.mainActivity.isEmpty()) settings.mainActivity = activity
+          log("Detected app: $pkg")
+        }
+    }
+    return settings.appPackageName
+  }
+
+  /** What to tell a tool when the ID is unknown, or `null` when this project has no Android app module to ask about. */
+  internal fun appPackageNameUnknownHint(): String? {
+    val basePath = project.basePath ?: return null
+    val moduleDir = File(basePath, HotSwanSettings.getInstance(project).appModulePath.removePrefix(":").replace(':', '/'))
+    return if (appPackageNameOrDetect().isEmpty() && moduleDir.isDirectory) AppIdDetection.UNKNOWN_REMEDY else null
+  }
+
+  /**
    * Resolves an ambiguous `:app` module path. When `appModulePath` is the default `:app` but no
    * `app/build.gradle.kts` exists (e.g. KMP projects with `app-android`, `app-desktop`), auto-detects the Android
    * app module by scanning `app-*` directories.
    *
-   * Android-leg only: always reached through [bootstrapAndroidAppModule].
+   * Android-leg only: reached through [bootstrapAndroidAppModule]; it logs an error when nothing matches, so the quiet
+   * [appPackageNameOrDetect] does not call it.
    */
   private fun resolveAppModulePath(settings: HotSwanSettings): String {
     val basePath = project.basePath ?: return settings.appModulePath
@@ -1961,8 +1990,12 @@ class HotSwanService(private val project: Project) : Disposable {
     val settings = HotSwanSettings.getInstance(project)
     val buildLines = mutableListOf<String>()
 
+    // The built APK's metadata first: it is the final ID whatever the build script computes it from.
+    val built = AppIdDetection.fromOutputMetadata(File(basePath, moduleDir), settings.buildVariant)
+    if (built != null) packageName = built
+
     for (buildFile in listOf(File(basePath, "$moduleDir/build.gradle.kts"), File(basePath, "$moduleDir/build.gradle"))) {
-      if (!buildFile.exists()) continue
+      if (!buildFile.exists() || built != null) continue
       val lines = buildFile.readLines()
       buildLines.addAll(lines)
       lines.forEach { line ->
@@ -1972,7 +2005,7 @@ class HotSwanService(private val project: Project) : Disposable {
       }
     }
 
-    if (packageName.isNotEmpty() && settings.buildVariant.isNotEmpty()) {
+    if (built == null && packageName.isNotEmpty() && settings.buildVariant.isNotEmpty()) {
       val variant = settings.buildVariant
       val finalId = computeFinalApplicationId(packageName, variant, buildLines)
       if (finalId != null) {

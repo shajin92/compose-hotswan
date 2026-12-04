@@ -96,9 +96,9 @@ class HotSwanConfigurable(private val project: Project) : Configurable {
     appPackageNameField = JTextField(settings.appPackageName, 30).apply {
       toolTipText = "<html>The <b>applicationId</b> from build.gradle.kts (used for adb commands).<br>" +
         "This may differ from the Kotlin package name.<br>" +
-        "Leave empty to auto-detect from the app module's build file.</html>"
+        "Leave empty to auto-detect from the built APK (build/outputs), or else a literal in the build file.</html>"
     }
-    setPlaceholder(appPackageNameField!!, "auto-detect from build.gradle.kts")
+    setPlaceholder(appPackageNameField!!, "auto-detect from the built APK")
     addLabelAndField(panel, gbc, row++, "Application ID:", appPackageNameField!!)
     appPackageNameWarning = createWarningLabel()
     addWarningLabel(panel, gbc, row++, appPackageNameWarning!!)

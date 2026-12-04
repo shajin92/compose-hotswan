@@ -360,8 +360,7 @@ internal class McpCommand(
 
   @Synchronized
   private fun send(message: JsonObject) {
-    stdout.println(message.toString())
-    stdout.flush()
+    stdout.printlnUtf8(message.toString())
   }
 
   companion object {

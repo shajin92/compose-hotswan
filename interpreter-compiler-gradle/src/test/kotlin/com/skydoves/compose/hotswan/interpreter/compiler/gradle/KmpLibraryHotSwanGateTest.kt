@@ -282,7 +282,9 @@ class KmpLibraryHotSwanGateTest {
       assertTrue("missing site: $site", plugin.contains(site))
     }
     // The records live on the invocation's root Gradle, which an included build shares; a root project is per build.
-    assertEquals(2, Regex(Regex.escape("generateSequence(project.gradle) { it.parent }.last().extensions.extraProperties")).findAll(plugin).count())
+    assertEquals(2, Regex(Regex.escape("BuildScope.sharedSet(project, key)")).findAll(plugin).count())
+    val scope = statements(File(mainSourceDir(), "BuildScope.kt"))
+    assertTrue(scope.contains("generateSequence(project.gradle) { it.parent }.last().sharedServices"))
   }
 
   private fun mainSourceDir(): File {

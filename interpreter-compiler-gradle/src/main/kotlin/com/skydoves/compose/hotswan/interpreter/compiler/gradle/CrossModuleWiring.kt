@@ -156,11 +156,7 @@ private const val DESKTOP_MIRRORS: String = "hotswanDesktopMirrors"
  * which is what the IDE and the CLI show (the log line is not on screen under `-q`).
  */
 internal fun markIsolatedWithoutSettingsPlugin(project: Project, task: HotReloadTask? = null) {
-  val store = project.gradle.extensions.extraProperties
-  val first = synchronized(store) {
-    (!store.has(ISOLATED_WARNED_KEY)).also { if (it) store.set(ISOLATED_WARNED_KEY, true) }
-  }
-  if (first) {
+  if (BuildScope.claimOnce(project, ISOLATED_WARNED_KEY)) {
     project.logger.warn(
       InterpreterCompilerGradlePlugin.isolatedProjectsWithoutSettingsPluginWarning(project.path, HotswanBuildConfig.VERSION),
     )
@@ -182,19 +178,8 @@ internal fun markIsolatedWithoutSettingsPlugin(project: Project, task: HotReload
  * moves this plugin and leaves that one behind.
  */
 internal fun warnSettingsPluginVersionSkew(project: Project, ownVersion: String) {
-  val store = project.gradle.extensions.extraProperties
-  // Every read under the lock: other projects write this store while Gradle configures them in parallel.
-  val message = synchronized(store) {
-    val settingsVersion = if (store.has(InterpreterCompilerGradlePlugin.SETTINGS_PLUGIN_ID)) {
-      store.get(InterpreterCompilerGradlePlugin.SETTINGS_PLUGIN_ID) as? String
-    } else {
-      null
-    }
-    settingsPluginVersionSkew(settingsVersion, ownVersion)?.takeIf {
-      (!store.has(SKEW_WARNED_KEY)).also { first -> if (first) store.set(SKEW_WARNED_KEY, true) }
-    }
-  } ?: return
-  project.logger.warn(message)
+  val message = settingsPluginVersionSkew(BuildScope.settingsPluginVersion(project), ownVersion) ?: return
+  if (BuildScope.claimOnce(project, SKEW_WARNED_KEY)) project.logger.warn(message)
 }
 
 /** The skew warning, or `null` without the settings plugin, with the same version, or with an unknown one. */

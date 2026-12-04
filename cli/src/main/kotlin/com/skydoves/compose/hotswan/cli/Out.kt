@@ -108,8 +108,7 @@ internal class Out(
       if (emitted) return
       emitted = true
       clearStatusLocked()
-      stdout.println(COMPACT.encodeToString(JsonObject.serializer(), document))
-      stdout.flush()
+      stdout.printlnUtf8(COMPACT.encodeToString(JsonObject.serializer(), document))
     }
   }
 
@@ -168,4 +167,14 @@ internal fun formatMs(ms: Long): String = when {
   ms < 1_000 -> "${ms}ms"
   ms < 60_000 -> String.format(java.util.Locale.ROOT, "%.1fs", ms / 1000.0)
   else -> "${ms / 60_000}m${(ms % 60_000) / 1000}s"
+}
+
+/**
+ * Writes [text] and a newline as UTF-8 bytes, whatever the JVM's console encoding. JSON documents and MCP messages are
+ * read by programs that expect UTF-8, while `System.out` encodes with `stdout.encoding`, which is the native code page
+ * when stdout is a pipe or a file on Windows (#40), and that property does not exist before JDK 19.
+ */
+internal fun PrintStream.printlnUtf8(text: String) {
+  write((text + "\n").toByteArray(Charsets.UTF_8))
+  flush()
 }

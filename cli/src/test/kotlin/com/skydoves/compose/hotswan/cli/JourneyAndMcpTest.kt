@@ -171,6 +171,16 @@ class JourneyAndMcpTest {
   }
 
   @Test
+  fun mcpMessagesAreUtf8WhateverTheConsoleEncodingIs() {
+    val out = ByteArrayOutputStream()
+    val input = """{"jsonrpc":"2.0","id":1,"method":"Straße"}""" + "\n"
+    McpCommand(tmp.root, PrintStream(out, true, "windows-1252")).run(BufferedReader(StringReader(input)))
+    val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+    assertTrue(text, text.contains("Straße"))
+    assertTrue(text, text.contains("-32601"))
+  }
+
+  @Test
   fun mcpAnswersTheHandshakeAndListsTools() {
     val out = ByteArrayOutputStream()
     val input = listOf(

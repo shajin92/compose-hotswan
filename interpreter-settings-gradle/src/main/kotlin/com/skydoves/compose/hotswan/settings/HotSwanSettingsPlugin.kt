@@ -29,6 +29,9 @@ import org.gradle.api.Project
 import org.gradle.api.initialization.ProjectDescriptor
 import org.gradle.api.initialization.Settings
 import org.gradle.api.plugins.UnknownPluginException
+import org.gradle.api.provider.Property
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
 import org.gradle.util.GradleVersion
 
 /**
@@ -55,15 +58,43 @@ public class HotSwanSettingsPlugin : Plugin<Settings> {
           "the other modules.",
       )
     }
-    // Tells the compiler plugin that the hand-off is covered here. Build-scoped extras are not another project's
-    // model, so isolated projects allows every project to read them.
+    // Tells the compiler plugin that the hand-off is covered here, read by a compiler plugin older than this one.
     settings.gradle.extensions.extraProperties.set(PLUGIN_ID, VERSION)
+    // First, before anything this plugin or a later one does to a project, so the compiler plugin always finds it.
+    // From Gradle 9.7 isolated projects rejects a project reading `Gradle.extensions` (#45), while a
+    // project's own extras are always its own.
+    settings.gradle.lifecycle.beforeProject(MarkVersion(VERSION))
     settings.gradle.lifecycle.beforeProject(ApplyToComposeLibraries())
     // Under isolated projects no project may list the others, and a reload needs the list where its scope is the
     // whole build (a desktop push, the `-Photswan.crossModuleScope=all` switch). Settings knows it once evaluated.
     settings.gradle.settingsEvaluated { evaluated ->
-      evaluated.gradle.extensions.extraProperties.set(PROJECT_PATHS_KEY, projectPaths(evaluated.rootProject).joinToString("\n"))
+      val paths = projectPaths(evaluated.rootProject).joinToString("\n")
+      evaluated.gradle.extensions.extraProperties.set(PROJECT_PATHS_KEY, paths)
+      // And in one build service every project may look up, as a `Supplier<String>` so the compiler plugin's
+      // classloader needs no class of this one. Not on each project's extras: Gradle keeps a copy of an isolated
+      // action per project, which grows with the square of the module count.
+      evaluated.gradle.sharedServices.registerIfAbsent(PROJECT_PATHS_KEY, ProjectPaths::class.java) {
+        it.parameters.paths.set(paths)
+      }
     }
+  }
+
+  /** Records this plugin's version on each project, where the compiler plugin reads it. */
+  internal class MarkVersion(private val version: String) : IsolatedAction<Project> {
+    override fun execute(project: Project) {
+      project.extensions.extraProperties.set(PLUGIN_ID, version)
+    }
+  }
+
+  /** Every project path, newline-separated, for the compiler plugin's build-wide reload scope. */
+  internal abstract class ProjectPaths :
+    BuildService<ProjectPaths.Params>,
+    java.util.function.Supplier<String> {
+    internal interface Params : BuildServiceParameters {
+      val paths: Property<String>
+    }
+
+    override fun get(): String = parameters.paths.get()
   }
 
   /**
@@ -85,12 +116,12 @@ public class HotSwanSettingsPlugin : Plugin<Settings> {
 }
 
 internal object HotSwanSettings {
-  /** This plugin's id, also the build-scoped extra the compiler plugin reads to know this plugin is applied. */
+  /** This plugin's id, also the project extra the compiler plugin reads to know this plugin is applied. */
   const val PLUGIN_ID: String = "com.github.skydoves.compose.hotswan.settings"
 
   const val COMPILER_PLUGIN_ID: String = "com.github.skydoves.compose.hotswan.compiler"
 
-  /** Every project path, newline-separated; read by the compiler plugin's `CrossModuleArtifacts`. */
+  /** Every project path, newline-separated: the build service's name, and the build extra an older compiler plugin reads. */
   const val PROJECT_PATHS_KEY: String = "com.github.skydoves.compose.hotswan.settings.projects"
 
   fun projectPaths(root: ProjectDescriptor): List<String> =

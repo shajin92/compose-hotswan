@@ -85,7 +85,7 @@ internal object Changes {
       }
       return ChangeSet(emptyList(), emptyList(), emptyList(), emptyList(), null)
     }
-    val set = classify(model, root, files, note)
+    val set = classify(model, root, files, note, named = explicit.isNotEmpty())
     if (treeChanged.isEmpty()) return set
     val modules = (set.modules + treeChanged).distinctBy { it.path }
     val treeNote = "files were added, removed or moved in ${treeChanged.joinToString { it.path }}"
@@ -112,7 +112,12 @@ internal object Changes {
     if (k.isEmpty() || v.isEmpty()) null else k to v
   }?.toMap()
 
-  internal fun classify(model: ProjectModel, root: File, files: List<File>, note: String?): ChangeSet {
+  /**
+   * [named]: the files came from the command line. Only then is a file HotSwan does not reload (a test resource, an
+   * unknown kind) answered by name; found by the scan or by git, such a file says nothing, or every save of an
+   * unrelated file (an XML file under `.idea`, a test fixture) would turn the reload into NOT_RELOADABLE.
+   */
+  internal fun classify(model: ProjectModel, root: File, files: List<File>, note: String?, named: Boolean = false): ChangeSet {
     val modules = LinkedHashMap<String, ModuleInfo>()
     val skipped = ArrayList<String>()
     val warnings = ArrayList<String>()
@@ -121,6 +126,7 @@ internal object Changes {
     for (file in files) {
       val rel = relativize(file.path, root)
       val ext = file.extension.lowercase()
+      val where = sourcePlace(rel)
       when {
         ext in CODE -> {
           val module = model.moduleOf(file)
@@ -136,12 +142,18 @@ internal object Changes {
             }
           }
         }
-        ext == "xml" && file.path.contains("${File.separator}res${File.separator}") ->
+        where == SourcePlace.TEST_RESOURCE -> if (named) skipped += "$rel is in a test source set, which the running app does not use"
+        where == SourcePlace.COMPOSE_RESOURCE ->
+          warnings += "$rel: Compose Multiplatform resources are not hot reloaded; rebuild and relaunch the app " +
+            "(on Android: `hotswan run` or `hotswan reload --restart`)"
+        where == SourcePlace.ANDROID_RESOURCE ->
           warnings += "$rel: resource edits are not hot reloaded from the CLI yet; run `hotswan run` to reinstall"
         ext == "kts" || file.name.endsWith(".gradle") || file.name.endsWith(".versions.toml") ->
           warnings += "$rel: build files are not hot reloadable; run `hotswan run` to rebuild and reinstall"
         file.name == "AndroidManifest.xml" ->
           warnings += "$rel: manifest edits need a reinstall; run `hotswan run`"
+        // A file named on the command line is answered, never dropped into "no source file changed".
+        named -> skipped += "$rel is not a source, resource or build file, so HotSwan does not reload it"
       }
     }
     return ChangeSet(code, modules.values.toList(), skipped, warnings, note, withoutHotswan.toList())
@@ -155,16 +167,47 @@ internal object Changes {
       if (!src.isDirectory) continue
       src.walkTopDown()
         .onEnter { it.name != "build" && !it.name.startsWith(".") }
-        .filter { it.isFile && it.lastModified() > sinceMs && interesting(it) }
+        .filter { it.isFile && it.lastModified() > sinceMs && interesting(it, "src/" + it.relativeTo(src).path) }
         .forEach { out += it }
     }
     return out.distinctBy { it.canonicalPath }
   }
 
-  private fun interesting(f: File): Boolean {
+  private fun interesting(f: File, relativePath: String): Boolean {
     val ext = f.extension.lowercase()
-    return ext in CODE || ext == "xml"
+    return ext in CODE || ext == "xml" ||
+      (sourcePlace(relativePath) in RELOAD_RELEVANT_RESOURCES && !isEditorDebris(f.name))
   }
+
+  private val RELOAD_RELEVANT_RESOURCES = setOf(SourcePlace.COMPOSE_RESOURCE, SourcePlace.ANDROID_RESOURCE)
+
+  /** Files an editor or the OS leaves beside the real ones: `.DS_Store`, Vim's `.x.swp`, Emacs' `#x#` and `x~`. */
+  private fun isEditorDebris(name: String): Boolean =
+    name.startsWith('.') || name.startsWith('#') || name.endsWith('~') || name.endsWith(".swp") || name.endsWith(".tmp")
+
+  internal enum class SourcePlace { COMPOSE_RESOURCE, ANDROID_RESOURCE, TEST_RESOURCE, OTHER }
+
+  /**
+   * Where a resource sits, judged on the path below the project (`a/src/commonMain/composeResources/...`): an absolute
+   * path would call every file a resource once the checkout lives under a directory named `res`. Test source sets
+   * (`test`, `androidTest`, `commonTest`, ...) are not part of the running app.
+   */
+  internal fun sourcePlace(relativePath: String): SourcePlace {
+    val path = "/" + relativePath.replace('\\', '/')
+    // The last `src/<set>/` before the resource directory, so a module under a top-level `src/` still reads its own set.
+    val match = RESOURCE_PATH.findAll(path).lastOrNull() ?: return SourcePlace.OTHER
+    val (sourceSet, dir) = match.destructured
+    return when {
+      isTestSourceSet(sourceSet) -> SourcePlace.TEST_RESOURCE
+      dir == "composeResources" -> SourcePlace.COMPOSE_RESOURCE
+      else -> SourcePlace.ANDROID_RESOURCE
+    }
+  }
+
+  private val RESOURCE_PATH = Regex("/src/([^/]+)/(res|composeResources)/")
+
+  /** `test`, `androidTest`, `commonTest`, `androidUnitTest`, `iosSimulatorArm64Test`, `testFixtures`; not `latest`. */
+  private fun isTestSourceSet(name: String): Boolean = name.startsWith("test") || name.endsWith("Test")
 
   /**
    * Uncommitted files under [root] from `git status`, or `null` when git is unavailable. NUL-separated
@@ -177,7 +220,8 @@ internal object Changes {
     val top = Proc.run(listOf("git", "-C", root.path, "rev-parse", "--show-toplevel"), 5_000).text.trim()
     val base = if (top.isNotEmpty()) File(top) else root
     return parsePorcelainZ(result.text).map { File(base, it) }
-      .filter { it.isFile && interesting(it) && it.canonicalPath.startsWith(root.canonicalPath + File.separator) }
+      .filter { it.isFile && it.canonicalPath.startsWith(root.canonicalPath + File.separator) }
+      .filter { interesting(it, it.canonicalFile.relativeTo(root.canonicalFile).path) }
   }
 
   /** Paths from `git status --porcelain -z`; a rename's entry is followed by its source path, which is skipped. */

@@ -15,6 +15,7 @@
  */
 package com.skydoves.compose.hotswan.bridge
 
+import com.skydoves.compose.hotswan.AppIdDetection
 import com.intellij.openapi.project.Project
 import com.skydoves.compose.hotswan.DESKTOP_INTERPRETER_PORT
 import com.skydoves.compose.hotswan.HotReloadService
@@ -159,7 +160,7 @@ class HttpBridgeServer(private val project: Project) {
     val connectedCount = rows.count { serial -> attached.any { it.serial == serial } }
 
     val emulatorRunning = attached.any { !isIosPseudoSerial(it.serial) }
-    val appInstalled = settings.appPackageName.isNotEmpty()
+    val appInstalled = service.appPackageNameOrDetect().isNotEmpty()
     val hotswanActive = service.state != ReloadState.IDLE
 
     return buildJsonObject {
@@ -175,6 +176,7 @@ class HttpBridgeServer(private val project: Project) {
       put("connectedDevices", connectedCount)
       put("totalDevices", rows.size)
       put("appPackageName", settings.appPackageName)
+      service.appPackageNameUnknownHint()?.let { put("appPackageNameUnknown", it) }
       put("buildVariant", settings.buildVariant)
       put("appModulePath", settings.appModulePath)
     }
@@ -416,8 +418,8 @@ class HttpBridgeServer(private val project: Project) {
       }
     }
 
-    // Launch the app after installation.
-    val packageName = settings.appPackageName
+    // Launch the app after installation. The build just wrote the APK's metadata, so a missing ID can be read now.
+    val packageName = service.appPackageNameOrDetect()
     // Force-stop and monkey-launch are adb, so they need a real device; `null` (Desktop-only) means nothing to launch.
     val restartSerial = pickAdbSerialOrNull(emptyList(), settings.getSelectedSerials())
     val launched = if (packageName.isNotEmpty() && restartSerial != null) {
@@ -438,6 +440,7 @@ class HttpBridgeServer(private val project: Project) {
       put("apkPath", apkFile.absolutePath)
       put("appLaunched", launched)
       put("packageName", settings.appPackageName)
+      if (packageName.isEmpty()) put("notLaunchedBecause", AppIdDetection.UNKNOWN_REMEDY)
       put("state", service.state.name)
     }
   }
@@ -530,7 +533,7 @@ class HttpBridgeServer(private val project: Project) {
     return readAndroidDeviceLog(
       adbPath = HotReloadService.getInstance(project).resolveAdbPath(),
       serial = serial,
-      packageName = settings.appPackageName,
+      packageName = HotSwanService.getInstance(project).appPackageNameOrDetect(),
       query = query,
       resolveInstalledPackage = { pkg ->
         runCatching { bridge.findRunningPackage(pkg, serial) }.getOrNull()
@@ -1454,8 +1457,8 @@ class HttpBridgeServer(private val project: Project) {
     val bridge = service.deviceBridge
       ?: com.skydoves.compose.hotswan.device.DeviceBridge(project) {}
 
-    val packageName = settings.appPackageName
-    if (packageName.isEmpty()) return """{"error":"Application ID not configured"}"""
+    val packageName = service.appPackageNameOrDetect()
+    if (packageName.isEmpty()) return buildJsonObject { put("error", AppIdDetection.UNKNOWN_REMEDY) }.toString()
 
     val serial = service.deviceBridges.entries.firstOrNull()?.key
       ?: bridge.listDevices().firstOrNull() ?: ""
@@ -1494,8 +1497,8 @@ class HttpBridgeServer(private val project: Project) {
     val bridge = service.deviceBridge
       ?: com.skydoves.compose.hotswan.device.DeviceBridge(project) {}
 
-    val packageName = settings.appPackageName
-    if (packageName.isEmpty()) return """{"error":"Application ID not configured"}"""
+    val packageName = service.appPackageNameOrDetect()
+    if (packageName.isEmpty()) return buildJsonObject { put("error", AppIdDetection.UNKNOWN_REMEDY) }.toString()
 
     val serial = service.deviceBridges.entries.firstOrNull()?.key
       ?: bridge.listDevices().firstOrNull() ?: ""
@@ -2071,7 +2074,8 @@ internal const val BRIDGE_RELOAD_SUPPRESSION_MS: Long = 90_000L
 internal fun bridgeFileAbsolutePath(path: String, basePath: String?): String {
   val file = java.io.File(path)
   val absolute = if (file.isAbsolute || basePath == null) file else java.io.File(basePath, path)
-  return absolute.toPath().normalize().toString()
+  // Forward slashes, as the VFS paths it is compared with are on Windows too (#43).
+  return absolute.toPath().normalize().toString().replace('\\', '/')
 }
 
 /** Label for the Android leg (adb-forwarded device server). */

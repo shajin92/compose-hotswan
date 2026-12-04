@@ -160,6 +160,79 @@ class ReloadLogicTest {
   }
 
   @Test
+  fun composeResourcesAreNamedAsNeedingAReinstallNeverDropped() {
+    val root = tmp.root.canonicalFile
+    val set = Changes.classify(
+      model(root),
+      root,
+      listOf(
+        file(root, "app/src/commonMain/composeResources/values/strings.xml"),
+        file(root, "app/src/commonMain/composeResources/drawable/logo.png"),
+        file(root, "app/src/main/res/drawable/icon.png"),
+        file(root, "app/src/latest/res/values/strings.xml"),
+        file(root, "app/src/commonTest/composeResources/values/strings.xml"),
+        file(root, "app/notes.txt"),
+      ),
+      null,
+      named = true,
+    )
+    assertEquals(emptyList<String>(), set.modules.map { it.path })
+    assertEquals(set.warnings.toString(), 4, set.warnings.size)
+    assertTrue(set.warnings[0], set.warnings[0].contains("Compose Multiplatform resources") && set.warnings[0].contains("hotswan run"))
+    assertTrue(set.warnings[1], set.warnings[1].contains("Compose Multiplatform resources"))
+    assertTrue(set.warnings[2], set.warnings[2].contains("res/drawable/icon.png"))
+    assertTrue("a flavor named `latest` is not a test set: ${set.warnings[3]}", set.warnings[3].contains("src/latest/res"))
+    assertEquals(set.skipped.toString(), 2, set.skipped.size)
+    assertTrue(set.skipped[0], set.skipped[0].contains("test source set"))
+    assertTrue(set.skipped[1], set.skipped[1].contains("notes.txt"))
+  }
+
+  @Test
+  fun filesTheScanFoundThatHotSwanDoesNotReloadSayNothing() {
+    // Found by the scan or by git, not named: an IDE's `.idea/misc.xml` or a test resource must not turn the reload
+    // into NOT_RELOADABLE.
+    val root = tmp.root.canonicalFile
+    val set = Changes.classify(
+      model(root),
+      root,
+      listOf(file(root, ".idea/misc.xml"), file(root, "app/src/commonTest/composeResources/values/strings.xml"), file(root, "app/src/main/assets/config.xml")),
+      null,
+    )
+    assertEquals(emptyList<String>(), set.skipped)
+    assertEquals(emptyList<String>(), set.warnings)
+  }
+
+  @Test
+  fun aCheckoutUnderAResDirectoryIsNotAllResources() {
+    val parent = java.io.File(tmp.root.canonicalFile, "res")
+    val root = java.io.File(parent, "project").apply { mkdirs() }
+    val set = Changes.classify(model(root), root, listOf(file(root, "app/src/main/assets/config.xml")), null, named = true)
+    assertEquals(emptyList<String>(), set.warnings)
+    assertTrue(set.skipped.single(), set.skipped.single().contains("config.xml"))
+  }
+
+  @Test
+  fun theSourceSetIsTheOneRightAboveTheResources() {
+    assertEquals(Changes.SourcePlace.ANDROID_RESOURCE, Changes.sourcePlace("src/app/src/main/res/values/v.xml"))
+    assertEquals(Changes.SourcePlace.TEST_RESOURCE, Changes.sourcePlace("app/src/androidUnitTest/res/values/v.xml"))
+    assertEquals(Changes.SourcePlace.COMPOSE_RESOURCE, Changes.sourcePlace("shared/src/iosMain/composeResources/files/a.json"))
+    assertEquals(Changes.SourcePlace.OTHER, Changes.sourcePlace("app/src/main/kotlin/A.kt"))
+  }
+
+  @Test
+  fun scanFindsComposeResourcesButNotTheirTestsOrEditorFiles() {
+    val root = tmp.root.canonicalFile
+    val m = model(root)
+    val fresh = file(root, "app/src/commonMain/composeResources/drawable/logo.png", mtime = 9_000)
+    val test = file(root, "app/src/commonTest/composeResources/drawable/logo.png", mtime = 9_000)
+    val swap = file(root, "app/src/commonMain/composeResources/values/.strings.xml.swp", mtime = 9_000)
+    val found = Changes.scan(m, 5_000).map { it.canonicalPath }
+    assertTrue(found.toString(), fresh.canonicalPath in found)
+    assertTrue(found.toString(), test.canonicalPath !in found)
+    assertTrue(found.toString(), swap.canonicalPath !in found)
+  }
+
+  @Test
   fun scanOnlyReturnsFilesNewerThanTheLastReload() {
     val root = tmp.root.canonicalFile
     val m = model(root)
