@@ -251,6 +251,68 @@ class NonComposeShapeCompilerCrashTest {
     }
   """.trimIndent()
 
+  private val issue50Base = """
+    package demo.common
+    open class BaseStore(val name: String) {
+      private val values = HashMap<String, Any?>()
+      @Suppress("UNCHECKED_CAST")
+      protected fun <T> getValue(key: String): T? = values[key] as T?
+      protected suspend fun <T> setValue(key: String, value: T) { values[key] = value }
+      protected var hits: Int = 0
+    }
+  """.trimIndent()
+
+  private val issue50Child = """
+    package demo.feature
+    import demo.common.BaseStore
+    class ChannelStore : BaseStore("channel") {
+      fun syncTime(): Long? = getValue("sync_time")
+      suspend fun updateSyncTime(time: Long) = setValue("sync_time", time)
+      fun bump(): Int { hits += 1; return hits }
+      val doubled: Int get() = hits * 2
+      fun label(): String = "store:" + name
+    }
+  """.trimIndent()
+
+  @Test fun `issue 50 - protected members inherited from a user superclass in another package compile`() {
+    val r = try {
+      InProcessKotlinCompiler.compile(
+        workDir = tmp.newFolder("issue50"),
+        sources = mapOf(
+          "Interpreter.kt" to interpreterStub,
+          "BaseStore.kt" to issue50Base,
+          "ChannelStore.kt" to issue50Child,
+        ),
+      )
+    } catch (t: Throwable) {
+      val chain = generateSequence(t) { it.cause }.mapNotNull { it.message?.lineSequence()?.firstOrNull() }
+      throw AssertionError("issue50: the JVM backend threw, so HotSwan broke the user's BUILD: ${chain.joinToString(" | ")}", t)
+    }
+    assertBuilds(r, "#50 protected members inherited across packages")
+    assertTrue(
+      "#50 keeps the sibling for the members that touch no inherited non-public member",
+      r.emittedClassInternalNames().contains("demo/feature/ChannelStore_INTERP"),
+    )
+  }
+
+  @Test fun `issue 50 - protected members inherited from a user superclass in the same package compile`() {
+    val r = InProcessKotlinCompiler.compile(
+      workDir = tmp.newFolder("issue50same"),
+      sources = mapOf(
+        "Interpreter.kt" to interpreterStub,
+        "BaseStore.kt" to issue50Base,
+        "ChannelStore.kt" to issue50Child
+          .replace("package demo.feature", "package demo.common")
+          .replace("import demo.common.BaseStore\n", ""),
+      ),
+    )
+    assertBuilds(r, "#50 protected members inherited within one package")
+    assertTrue(
+      "#50 (same package) keeps the sibling",
+      r.emittedClassInternalNames().contains("demo/common/ChannelStore_INTERP"),
+    )
+  }
+
   @Test fun `issue 31 - a bound reference inside nested suspend lambdas in an initializer compiles`() {
     for ((label, ref) in listOf("ref" to "::analyticsData", "lambda" to "{ analyticsData(it) }")) {
       val r = compile("issue31$label", issue31(ref))

@@ -97,6 +97,7 @@ import org.jetbrains.kotlin.ir.util.deepCopyWithSymbols
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.fileOrNull
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
+import org.jetbrains.kotlin.ir.util.getPackageFragment
 import org.jetbrains.kotlin.ir.util.isAnonymousObject
 import org.jetbrains.kotlin.ir.util.isFakeOverride
 import org.jetbrains.kotlin.ir.util.parentAsClass
@@ -286,6 +287,7 @@ internal class ClassSplitter(
               // One super-chain walk per class, hoisted out of the member loop. It is `null` for almost
               // every class, which keeps [viewReceiverMemberHazard]'s body traversals off the hot path.
               val externalSuper = firstExternalNonAnyClassSupertype(declaration)
+              val userSuper = if (externalSuper == null) firstNonAnyClassSupertype(declaration) else null
               for (member in splittableFunctionsOf(declaration.declarations, declaration)) {
                 seenMethods += 1
                 if (!shouldRewrite(member)) {
@@ -299,20 +301,20 @@ internal class ClassSplitter(
                 // member native (no stub, and `copyMethodsToSibling` skips it because it never enters
                 // `originalBodies`) while the rest of the class keeps its sibling. See
                 // [viewReceiverMemberHazard].
-                val hazard =
-                  if (externalSuper == null) {
-                    null
-                  } else {
-                    viewReceiverMemberHazard(member, declaration, externalSuper)
-                  }
+                val hazard = when {
+                  externalSuper != null -> viewReceiverMemberHazard(member, declaration, externalSuper)
+                  userSuper != null -> crossPackageInheritedMemberHazard(member, declaration, userSuper)
+                  else -> null
+                }
                 if (hazard != null) {
+                  val hazardSuper = (externalSuper ?: userSuper)!!
                   skippedMethods += 1
                   recordViewReceiverMemberSkip(
                     ownerInternalName = internalName,
                     member = member,
                     why = hazard,
-                    superFqn = externalSuper!!.fqNameWhenAvailable?.asString()
-                      ?: externalSuper.name.asString(),
+                    superFqn = hazardSuper.fqNameWhenAvailable?.asString()
+                      ?: hazardSuper.name.asString(),
                   )
                   continue
                 }
@@ -521,7 +523,11 @@ internal class ClassSplitter(
   private fun admitAccessor(fn: IrSimpleFunction, owner: IrClass?): Boolean {
     if (fn.origin != IrOrigins.DEFINED) return false
     if (owner == null) return true
-    if (firstExternalNonAnyClassSupertype(owner) == null) return true
+    if (firstExternalNonAnyClassSupertype(owner) == null) {
+      if (firstNonAnyClassSupertype(owner) == null) return true
+      val userBody = originalBodies[fn] ?: fn.body ?: return true
+      return !bodyAccessesNonPublicInheritedMember(userBody, owner, crossPackageOnly = true)
+    }
     val body = originalBodies[fn] ?: fn.body ?: return true
     return !bodyIssuesSuperCall(body) && !bodyAccessesNonPublicInheritedMember(body, owner)
   }
@@ -1453,6 +1459,29 @@ internal class ClassSplitter(
    * emitter agree on what user code is.
    */
   @OptIn(UnsafeDuringIrConstructionAPI::class)
+  private fun firstNonAnyClassSupertype(cls: IrClass): IrClass? {
+    val superOwner = cls.superTypes
+      .firstOrNull { it.classOrNull?.owner?.kind == ClassKind.CLASS }
+      ?.classOrNull?.owner
+      ?: return null
+    return superOwner.takeIf { it.symbol != pluginContext.irBuiltIns.anyClass }
+  }
+
+  private fun crossPackageInheritedMemberHazard(
+    fn: IrSimpleFunction,
+    userClass: IrClass,
+    userSuper: IrClass,
+  ): String? {
+    val body = originalBodies[fn] ?: fn.body ?: return null
+    if (!bodyAccessesNonPublicInheritedMember(body, userClass, crossPackageOnly = true)) return null
+    val superFqn = userSuper.fqNameWhenAvailable?.asString() ?: userSuper.name.asString()
+    return "accesses a non-public member inherited from $superFqn in another package"
+  }
+
+  private fun isInOtherPackage(declClass: IrClass, userClass: IrClass): Boolean =
+    declClass.getPackageFragment().packageFqName != userClass.getPackageFragment().packageFqName
+
+  @OptIn(UnsafeDuringIrConstructionAPI::class)
   private fun firstExternalNonAnyClassSupertype(cls: IrClass): IrClass? {
     val anyClass = pluginContext.irBuiltIns.anyClass
     val visited = HashSet<IrClass>()
@@ -1496,7 +1525,13 @@ internal class ClassSplitter(
    * separately by [containsSyntheticAccessorCall].
    */
   @OptIn(UnsafeDuringIrConstructionAPI::class)
-  private fun bodyAccessesNonPublicInheritedMember(body: IrBody, userClass: IrClass): Boolean {
+  private fun bodyAccessesNonPublicInheritedMember(
+    body: IrBody,
+    userClass: IrClass,
+    crossPackageOnly: Boolean = false,
+  ): Boolean {
+    fun counts(declClass: IrClass): Boolean = !crossPackageOnly || isInOtherPackage(declClass, userClass)
+
     // Phrased as "not public", never as a list of non-public singletons. A `DescriptorVisibility` is
     // compared by identity, and Java visibilities have their own singletons:
     //
@@ -1520,7 +1555,10 @@ internal class ClassSplitter(
         when (element) {
           is IrCall -> {
             val callee = element.symbol.owner
-            if (isNonPublic(callee.visibility) && rootDeclaringClassIsInheritedSuper(callee, userClass)) {
+            if (isNonPublic(callee.visibility) &&
+              rootDeclaringClassIsInheritedSuper(callee, userClass) &&
+              rootDeclaringClassOf(callee)?.let(::counts) == true
+            ) {
               found = true
               return
             }
@@ -1533,7 +1571,8 @@ internal class ClassSplitter(
             val target = element.symbol.owner as? IrSimpleFunction
             if (target != null &&
               isNonPublic(target.visibility) &&
-              rootDeclaringClassIsInheritedSuper(target, userClass)
+              rootDeclaringClassIsInheritedSuper(target, userClass) &&
+              rootDeclaringClassOf(target)?.let(::counts) == true
             ) {
               found = true
               return
@@ -1547,7 +1586,8 @@ internal class ClassSplitter(
             // accessor call handled above; this catches a direct cross-class field access.
             if (declParent is IrClass &&
               isStrictSupertypeOfUser(declParent, userClass) &&
-              isNonPublic(field.visibility)
+              isNonPublic(field.visibility) &&
+              counts(declParent)
             ) {
               found = true
               return
@@ -1576,6 +1616,12 @@ internal class ClassSplitter(
    */
   @OptIn(UnsafeDuringIrConstructionAPI::class)
   private fun rootDeclaringClassIsInheritedSuper(fn: IrSimpleFunction, userClass: IrClass): Boolean {
+    val declClass = rootDeclaringClassOf(fn) ?: return false
+    return isStrictSupertypeOfUser(declClass, userClass)
+  }
+
+  @OptIn(UnsafeDuringIrConstructionAPI::class)
+  private fun rootDeclaringClassOf(fn: IrSimpleFunction): IrClass? {
     val seen = HashSet<IrSimpleFunction>()
     var current: IrSimpleFunction = fn
     while (current.isFakeOverride) {
@@ -1585,8 +1631,7 @@ internal class ClassSplitter(
       val next = current.overriddenSymbols.firstOrNull()?.owner ?: break
       current = next
     }
-    val declClass = current.parent as? IrClass ?: return false
-    return isStrictSupertypeOfUser(declClass, userClass)
+    return current.parent as? IrClass
   }
 
   /**
